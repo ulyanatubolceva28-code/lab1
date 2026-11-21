@@ -6,8 +6,6 @@
 #include <stdexcept>
 #include <utility>
 
-namespace lab2 {
-
 std::unordered_map<std::string, std::shared_ptr<ProductType>> ProductType::pool_;
 std::mutex ProductType::poolMutex_;
 
@@ -101,6 +99,4 @@ double ProductType::getBaseWeight() const noexcept {
 
 double ProductType::getBasePrice() const noexcept {
     return basePrice_;
-}
-
 }

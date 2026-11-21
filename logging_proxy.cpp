@@ -5,8 +5,6 @@
 #include <string>
 #include <utility>
 
-namespace lab2 {
-
 LoggingProxy::LoggingProxy(std::shared_ptr<IOrderService> target)
     : target_(std::move(target)) {
     if (!target_) {
@@ -17,7 +15,7 @@ LoggingProxy::LoggingProxy(std::shared_ptr<IOrderService> target)
 std::shared_ptr<Order> LoggingProxy::createOrder(
     const std::string& clientId,
     const std::string& region,
-    const std::vector<Product>& products,
+    const std::vector<lab2::Product>& products,
     std::shared_ptr<DeliveryStrategy> delivery
 ) {
     log(LogSource::Manager, "Запрос на создание заказа");
@@ -77,6 +75,4 @@ void LoggingProxy::log(LogSource source, const std::string& message) {
     }
 
     std::cout << '[' << label << "] " << message << '\n';
-}
-
 }

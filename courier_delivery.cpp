@@ -2,7 +2,11 @@
 
 #include "order.h"
 
-namespace lab2 {
+#include <memory>
+
+std::unique_ptr<DeliveryStrategy> CourierDelivery::clone() const {
+    return std::make_unique<CourierDelivery>(*this);
+}
 
 double CourierDelivery::getCost(const Order&) const {
     return 500.0;
@@ -29,6 +33,4 @@ double CourierDelivery::getMaxWeight() const {
 
 std::string CourierDelivery::getName() const {
     return "Курьерская доставка";
-}
-
 }

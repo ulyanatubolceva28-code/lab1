@@ -3,7 +3,11 @@
 #include "order.h"
 #include "region_validator.h"
 
-namespace lab2 {
+#include <memory>
+
+std::unique_ptr<DeliveryStrategy> PostDelivery::clone() const {
+    return std::make_unique<PostDelivery>(*this);
+}
 
 double PostDelivery::getCost(const Order&) const {
     return 200.0;
@@ -24,6 +28,4 @@ double PostDelivery::getMaxWeight() const {
 
 std::string PostDelivery::getName() const {
     return "Почта";
-}
-
 }

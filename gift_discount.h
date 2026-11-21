@@ -3,18 +3,14 @@
 #include "discount_strategy.h"
 #include "order_product.h"
 
-namespace lab2 {
-
 class GiftDiscount final : public DiscountStrategy {
 public:
     GiftDiscount();
-    explicit GiftDiscount(Product gift);
+    explicit GiftDiscount(lab2::Product gift);
 
     void apply(Order& order) const override;
     std::string getName() const override;
 
 private:
-    Product gift_;
+    lab2::Product gift_;
 };
-
-}

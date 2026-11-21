@@ -4,8 +4,11 @@
 #include "region_validator.h"
 
 #include <limits>
+#include <memory>
 
-namespace lab2 {
+std::unique_ptr<DeliveryStrategy> PickupDelivery::clone() const {
+    return std::make_unique<PickupDelivery>(*this);
+}
 
 double PickupDelivery::getCost(const Order&) const {
     return 0.0;
@@ -25,6 +28,4 @@ double PickupDelivery::getMaxWeight() const {
 
 std::string PickupDelivery::getName() const {
     return "Самовывоз";
-}
-
 }

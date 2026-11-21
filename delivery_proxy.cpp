@@ -4,12 +4,9 @@
 #include "order.h"
 #include "region_validator.h"
 
-#include <iomanip>
-#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
-
-namespace lab2 {
 
 DeliveryProxy::DeliveryProxy(std::shared_ptr<DeliveryStrategy> realDelivery)
     : realDelivery_(std::move(realDelivery)) {
@@ -18,36 +15,91 @@ DeliveryProxy::DeliveryProxy(std::shared_ptr<DeliveryStrategy> realDelivery)
     }
 }
 
-std::string DeliveryProxy::makeCacheKey(const Order& order) const {
-    std::ostringstream key;
-    key << realDelivery_->getName()
-        << '|'
-        << order.getRegion()
-        << '|'
-        << std::setprecision(17)
-        << order.getTotalWeight();
+std::unique_ptr<DeliveryStrategy> DeliveryProxy::clone() const {
+    std::unique_ptr<DeliveryStrategy> clonedDelivery = realDelivery_->clone();
+    std::shared_ptr<DeliveryStrategy> sharedClone(std::move(clonedDelivery));
 
-    return key.str();
+    return std::make_unique<DeliveryProxy>(std::move(sharedClone));
+}
+
+DeliveryProxy::CacheEntry& DeliveryProxy::entryFor(const Order& order) const {
+    const std::uint64_t cacheId = order.getCacheId();
+
+    auto it = cache_.find(cacheId);
+
+    if (it == cache_.end()) {
+        if (cache_.size() >= CacheLimit) {
+            cache_.clear();
+        }
+
+        it = cache_.emplace(cacheId, CacheEntry{}).first;
+    }
+
+    CacheEntry& entry = it->second;
+
+    if (entry.revision != order.getRevision()) {
+        entry = CacheEntry{};
+        entry.revision = order.getRevision();
+    }
+
+    return entry;
+}
+
+bool DeliveryProxy::ensureAvailable(const Order& order) const {
+    CacheEntry& entry = entryFor(order);
+
+    if (entry.availabilityKnown) {
+        return entry.available;
+    }
+
+    bool available = false;
+
+    if (!RegionValidator::isSupportedRegion(order.getRegion())) {
+        LoggingProxy::log(
+            LogSource::Delivery,
+            "Доставка отклонена: регион не поддерживается"
+        );
+    } else if (order.getTotalWeight() > realDelivery_->getMaxWeight()) {
+        LoggingProxy::log(
+            LogSource::Delivery,
+            "Доставка отклонена: превышен допустимый вес"
+        );
+    } else {
+        available = realDelivery_->isAvailable(order);
+
+        LoggingProxy::log(
+            LogSource::Delivery,
+            available
+                ? "Доставка доступна"
+                : "Выбранная служба не доставляет в этот регион или не принимает такой вес"
+        );
+    }
+
+    entry.availabilityKnown = true;
+    entry.available = available;
+
+    return available;
 }
 
 double DeliveryProxy::getCost(const Order& order) const {
-    if (!isAvailable(order)) {
+    if (!ensureAvailable(order)) {
         throw std::runtime_error("Выбранный способ доставки недоступен");
     }
 
-    const std::string key = makeCacheKey(order);
-    const auto it = costCache_.find(key);
+    CacheEntry& entry = entryFor(order);
 
-    if (it != costCache_.end()) {
+    if (entry.costKnown) {
         LoggingProxy::log(
             LogSource::Delivery,
             "Стоимость доставки получена из кэша"
         );
-        return it->second;
+        return entry.cost;
     }
 
     const double cost = realDelivery_->getCost(order);
-    costCache_.emplace(key, cost);
+
+    entry.costKnown = true;
+    entry.cost = cost;
 
     LoggingProxy::log(
         LogSource::Delivery,
@@ -62,32 +114,7 @@ std::string DeliveryProxy::getEstimatedTime() const {
 }
 
 bool DeliveryProxy::isAvailable(const Order& order) const {
-    if (!RegionValidator::isSupportedRegion(order.getRegion())) {
-        LoggingProxy::log(
-            LogSource::Delivery,
-            "Доставка отклонена: регион не поддерживается"
-        );
-        return false;
-    }
-
-    if (order.getTotalWeight() > realDelivery_->getMaxWeight()) {
-        LoggingProxy::log(
-            LogSource::Delivery,
-            "Доставка отклонена: превышен допустимый вес"
-        );
-        return false;
-    }
-
-    const bool available = realDelivery_->isAvailable(order);
-
-    LoggingProxy::log(
-        LogSource::Delivery,
-        available
-            ? "Доставка доступна"
-            : "Выбранная служба не доставляет в этот регион"
-    );
-
-    return available;
+    return ensureAvailable(order);
 }
 
 double DeliveryProxy::getMaxWeight() const {
@@ -96,6 +123,4 @@ double DeliveryProxy::getMaxWeight() const {
 
 std::string DeliveryProxy::getName() const {
     return realDelivery_->getName();
-}
-
 }

@@ -5,8 +5,6 @@
 
 #include <string>
 
-namespace lab2 {
-
 void PercentDiscount::apply(Order& order) const {
     const std::string name = getName();
 
@@ -27,6 +25,4 @@ void PercentDiscount::apply(Order& order) const {
 
 std::string PercentDiscount::getName() const {
     return "Скидка 10%";
-}
-
 }

@@ -1,7 +1,5 @@
 #include "order_status.h"
 
-namespace lab2 {
-
 std::string toString(OrderStatus status) {
     switch (status) {
         case OrderStatus::Pending:
@@ -17,6 +15,4 @@ std::string toString(OrderStatus status) {
     }
 
     return "unknown";
-}
-
 }

@@ -2,8 +2,6 @@
 
 #include <string>
 
-namespace lab2 {
-
 enum class OrderStatus {
     Pending,
     Paid,
@@ -13,5 +11,3 @@ enum class OrderStatus {
 };
 
 std::string toString(OrderStatus status);
-
-}

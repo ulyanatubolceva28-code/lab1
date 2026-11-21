@@ -4,13 +4,11 @@
 
 #include <vector>
 
-namespace lab2 {
-
 class IObservable {
 public:
     IObservable() = default;
     IObservable(const IObservable&) noexcept;
-    IObservable& operator=(const IObservable& other) noexcept;
+    IObservable& operator=(const IObservable&) noexcept;
     virtual ~IObservable() = default;
 
     void attachObserver(IObserver* observer);
@@ -22,5 +20,3 @@ protected:
 private:
     std::vector<IObserver*> observers_;
 };
-
-}

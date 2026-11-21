@@ -5,8 +5,6 @@
 
 #include <string>
 
-namespace lab2 {
-
 void CashbackDiscount::apply(Order& order) const {
     const std::string name = getName();
 
@@ -27,6 +25,4 @@ void CashbackDiscount::apply(Order& order) const {
 
 std::string CashbackDiscount::getName() const {
     return "Кэшбэк 5%";
-}
-
 }

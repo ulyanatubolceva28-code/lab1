@@ -7,8 +7,6 @@
 #include <memory>
 #include <string>
 
-namespace lab2 {
-
 class LoggingProxy final : public IOrderService {
 public:
     explicit LoggingProxy(std::shared_ptr<IOrderService> target);
@@ -16,7 +14,7 @@ public:
     std::shared_ptr<Order> createOrder(
         const std::string& clientId,
         const std::string& region,
-        const std::vector<Product>& products,
+        const std::vector<lab2::Product>& products,
         std::shared_ptr<DeliveryStrategy> delivery
     ) override;
 
@@ -32,5 +30,3 @@ public:
 private:
     std::shared_ptr<IOrderService> target_;
 };
-
-}

@@ -2,17 +2,15 @@
 
 #include "logging_proxy.h"
 
-#include <algorithm>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <utility>
 
-namespace lab2 {
+std::atomic<int> OrderManager::nextOrderId_{1};
 
 OrderManager::OrderManager(std::size_t maxActiveOrders)
     : maxActiveOrders_(maxActiveOrders),
-      nextOrderId_(1) {
+      totalTurnover_(0.0) {
     if (maxActiveOrders_ == 0) {
         throw std::invalid_argument("Лимит активных заказов должен быть больше нуля");
     }
@@ -24,12 +22,22 @@ OrderManager::~OrderManager() {
     }
 }
 
+bool OrderManager::isActiveStatus(OrderStatus status) noexcept {
+    return status == OrderStatus::Pending ||
+           status == OrderStatus::Paid ||
+           status == OrderStatus::Shipped;
+}
+
 std::shared_ptr<Order> OrderManager::createOrder(
     const std::string& clientId,
     const std::string& region,
-    const std::vector<Product>& products,
+    const std::vector<lab2::Product>& products,
     std::shared_ptr<DeliveryStrategy> delivery
 ) {
+    if (clientId.empty()) {
+        throw std::invalid_argument("ID клиента не может быть пустым");
+    }
+
     if (!delivery) {
         throw std::invalid_argument("Для создания заказа нужно выбрать доставку");
     }
@@ -38,8 +46,10 @@ std::shared_ptr<Order> OrderManager::createOrder(
         throw std::runtime_error("Клиент достиг лимита активных заказов");
     }
 
+    const int id = nextOrderId_.fetch_add(1, std::memory_order_relaxed);
+
     auto order = std::make_shared<Order>(
-        nextOrderId_,
+        id,
         clientId,
         region,
         products,
@@ -47,8 +57,17 @@ std::shared_ptr<Order> OrderManager::createOrder(
     );
 
     orders_.push_back(order);
-    order->attachObserver(this);
-    ++nextOrderId_;
+
+    try {
+        order->attachObserver(this);
+    } catch (...) {
+        orders_.pop_back();
+        throw;
+    }
+
+    ++activeOrderCounts_[clientId];
+    ++statusCounts_[OrderStatus::Pending];
+    clients_.insert(clientId);
 
     LoggingProxy::log(
         LogSource::Manager,
@@ -56,12 +75,6 @@ std::shared_ptr<Order> OrderManager::createOrder(
     );
 
     return order;
-}
-
-bool OrderManager::contributesToTurnover(OrderStatus status) noexcept {
-    return status == OrderStatus::Paid ||
-           status == OrderStatus::Shipped ||
-           status == OrderStatus::Delivered;
 }
 
 double OrderManager::getTurnover(
@@ -74,43 +87,43 @@ double OrderManager::getTurnover(
 
     double total = 0.0;
 
-    for (const std::shared_ptr<Order>& order : orders_) {
-        const auto createdAt = order->getCreatedAt();
-
-        if (createdAt < from || createdAt > to) {
-            continue;
-        }
-
-        if (contributesToTurnover(order->getStatus())) {
-            total += order->getTotalCost();
+    for (const TurnoverEntry& entry : turnoverEntries_) {
+        if (entry.occurredAt >= from && entry.occurredAt <= to) {
+            total += entry.amount;
         }
     }
 
     return total;
 }
 
+double OrderManager::getTotalTurnover() const noexcept {
+    return totalTurnover_;
+}
+
 std::size_t OrderManager::getUniqueClientsCount() const {
-    std::unordered_set<std::string> clients;
-
-    for (const std::shared_ptr<Order>& order : orders_) {
-        clients.insert(order->getClientId());
-    }
-
-    return clients.size();
+    return clients_.size();
 }
 
 std::size_t OrderManager::getActiveOrderCount(
     const std::string& clientId
 ) const {
-    return static_cast<std::size_t>(
-        std::count_if(
-            orders_.begin(),
-            orders_.end(),
-            [&clientId](const std::shared_ptr<Order>& order) {
-                return order->getClientId() == clientId && order->isActive();
-            }
-        )
-    );
+    const auto it = activeOrderCounts_.find(clientId);
+
+    if (it == activeOrderCounts_.end()) {
+        return 0;
+    }
+
+    return it->second;
+}
+
+std::size_t OrderManager::getStatusCount(OrderStatus status) const {
+    const auto it = statusCounts_.find(status);
+
+    if (it == statusCounts_.end()) {
+        return 0;
+    }
+
+    return it->second;
 }
 
 std::size_t OrderManager::getOrderCount() const noexcept {
@@ -118,6 +131,51 @@ std::size_t OrderManager::getOrderCount() const noexcept {
 }
 
 void OrderManager::onOrderEvent(const OrderEvent& event) {
+    const auto oldStatusIt = statusCounts_.find(event.oldStatus);
+
+    if (oldStatusIt != statusCounts_.end() && oldStatusIt->second > 0) {
+        --oldStatusIt->second;
+
+        if (oldStatusIt->second == 0) {
+            statusCounts_.erase(oldStatusIt);
+        }
+    }
+
+    ++statusCounts_[event.newStatus];
+
+    const bool wasActive = isActiveStatus(event.oldStatus);
+    const bool isActive = isActiveStatus(event.newStatus);
+
+    if (wasActive && !isActive) {
+        const auto activeIt = activeOrderCounts_.find(event.clientId);
+
+        if (activeIt != activeOrderCounts_.end()) {
+            if (activeIt->second > 1) {
+                --activeIt->second;
+            } else {
+                activeOrderCounts_.erase(activeIt);
+            }
+        }
+    } else if (!wasActive && isActive) {
+        ++activeOrderCounts_[event.clientId];
+    }
+
+    double turnoverChange = 0.0;
+
+    if (event.newStatus == OrderStatus::Paid) {
+        turnoverChange = event.amount;
+    } else if (
+        event.oldStatus == OrderStatus::Paid &&
+        event.newStatus == OrderStatus::Cancelled
+    ) {
+        turnoverChange = -event.amount;
+    }
+
+    if (turnoverChange != 0.0) {
+        turnoverEntries_.push_back({event.occurredAt, turnoverChange});
+        totalTurnover_ += turnoverChange;
+    }
+
     LoggingProxy::log(
         LogSource::Order,
         "Заказ #" +
@@ -127,6 +185,4 @@ void OrderManager::onOrderEvent(const OrderEvent& event) {
             " -> " +
             toString(event.newStatus)
     );
-}
-
 }

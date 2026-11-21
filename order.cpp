@@ -5,18 +5,39 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <memory>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
-namespace lab2 {
+static std::shared_ptr<DeliveryStrategy> cloneDelivery(
+    const std::shared_ptr<DeliveryStrategy>& delivery
+) {
+    if (!delivery) {
+        return nullptr;
+    }
+
+    std::unique_ptr<DeliveryStrategy> cloned = delivery->clone();
+
+    if (!cloned) {
+        throw std::logic_error("Не удалось скопировать стратегию доставки");
+    }
+
+    return std::shared_ptr<DeliveryStrategy>(std::move(cloned));
+}
+
+std::atomic<std::uint64_t> Order::nextCacheId_{1};
+
+std::uint64_t Order::createCacheId() noexcept {
+    return nextCacheId_.fetch_add(1, std::memory_order_relaxed);
+}
 
 Order::Order(
     int id,
     std::string clientId,
     std::string region,
-    const std::vector<Product>& products,
+    const std::vector<lab2::Product>& products,
     std::shared_ptr<DeliveryStrategy> delivery
 )
     : id_(id),
@@ -28,7 +49,10 @@ Order::Order(
       createdAt_(std::chrono::system_clock::now()),
       discountAmount_(0.0),
       cashback_(0.0),
-      freeDelivery_(false) {
+      paidAmount_(0.0),
+      freeDelivery_(false),
+      cacheId_(createCacheId()),
+      revision_(0) {
     if (id_ <= 0) {
         throw std::invalid_argument("ID заказа должен быть больше нуля");
     }
@@ -56,33 +80,16 @@ Order::Order(const Order& other)
       clientId_(other.clientId_),
       region_(other.region_),
       products_(other.products_),
-      delivery_(other.delivery_),
+      delivery_(cloneDelivery(other.delivery_)),
       status_(other.status_),
       createdAt_(other.createdAt_),
       discountAmount_(other.discountAmount_),
       cashback_(other.cashback_),
+      paidAmount_(other.paidAmount_),
       freeDelivery_(other.freeDelivery_),
-      appliedPromotions_(other.appliedPromotions_) {
-}
-
-Order& Order::operator=(const Order& other) {
-    if (this != &other) {
-        IObservable::operator=(other);
-
-        id_ = other.id_;
-        clientId_ = other.clientId_;
-        region_ = other.region_;
-        products_ = other.products_;
-        delivery_ = other.delivery_;
-        status_ = other.status_;
-        createdAt_ = other.createdAt_;
-        discountAmount_ = other.discountAmount_;
-        cashback_ = other.cashback_;
-        freeDelivery_ = other.freeDelivery_;
-        appliedPromotions_ = other.appliedPromotions_;
-    }
-
-    return *this;
+      appliedPromotions_(other.appliedPromotions_),
+      cacheId_(createCacheId()),
+      revision_(other.revision_) {
 }
 
 int Order::getId() const noexcept {
@@ -101,7 +108,7 @@ OrderStatus Order::getStatus() const noexcept {
     return status_;
 }
 
-const std::vector<Product>& Order::getProducts() const noexcept {
+const std::vector<lab2::Product>& Order::getProducts() const noexcept {
     return products_;
 }
 
@@ -117,10 +124,18 @@ std::chrono::system_clock::time_point Order::getCreatedAt() const noexcept {
     return createdAt_;
 }
 
+std::uint64_t Order::getCacheId() const noexcept {
+    return cacheId_;
+}
+
+std::uint64_t Order::getRevision() const noexcept {
+    return revision_;
+}
+
 double Order::getProductsTotal() const noexcept {
     double total = 0.0;
 
-    for (const Product& product : products_) {
+    for (const lab2::Product& product : products_) {
         total += product.getTotalPrice();
     }
 
@@ -130,7 +145,7 @@ double Order::getProductsTotal() const noexcept {
 double Order::getTotalWeight() const noexcept {
     double total = 0.0;
 
-    for (const Product& product : products_) {
+    for (const lab2::Product& product : products_) {
         total += product.getTotalWeight();
     }
 
@@ -148,6 +163,10 @@ double Order::getCashback() const noexcept {
 double Order::getDeliveryCost() const {
     if (!delivery_) {
         throw std::logic_error("Для заказа не выбран способ доставки");
+    }
+
+    if (!delivery_->isAvailable(*this)) {
+        throw std::runtime_error("Выбранный способ доставки больше недоступен");
     }
 
     if (freeDelivery_) {
@@ -190,6 +209,10 @@ void Order::ensurePending() const {
     }
 }
 
+void Order::markModified() noexcept {
+    ++revision_;
+}
+
 bool Order::isAllowedTransition(
     OrderStatus from,
     OrderStatus to
@@ -223,14 +246,34 @@ void Order::setStatus(OrderStatus status) {
         throw std::logic_error("Недопустимый переход статуса заказа");
     }
 
+    double eventAmount = 0.0;
+
+    if (status == OrderStatus::Paid) {
+        eventAmount = getTotalCost();
+    } else if (
+        status_ == OrderStatus::Paid &&
+        status == OrderStatus::Cancelled
+    ) {
+        eventAmount = paidAmount_;
+    }
+
     const OrderStatus oldStatus = status_;
+    const auto eventTime = std::chrono::system_clock::now();
+
+    if (status == OrderStatus::Paid) {
+        paidAmount_ = eventAmount;
+    }
+
     status_ = status;
+    markModified();
 
     notifyObservers({
         id_,
+        clientId_,
         oldStatus,
         status_,
-        std::chrono::system_clock::now()
+        eventTime,
+        eventAmount
     });
 }
 
@@ -241,11 +284,25 @@ void Order::setDelivery(std::shared_ptr<DeliveryStrategy> delivery) {
         throw std::invalid_argument("Способ доставки не может быть пустым");
     }
 
-    if (!delivery->isAvailable(*this)) {
-        throw std::runtime_error("Выбранный способ доставки недоступен");
+    std::shared_ptr<DeliveryStrategy> previous = delivery_;
+    delivery_ = std::move(delivery);
+    markModified();
+
+    bool available = false;
+
+    try {
+        available = delivery_->isAvailable(*this);
+    } catch (...) {
+        delivery_ = std::move(previous);
+        markModified();
+        throw;
     }
 
-    delivery_ = std::move(delivery);
+    if (!available) {
+        delivery_ = std::move(previous);
+        markModified();
+        throw std::runtime_error("Выбранный способ доставки недоступен");
+    }
 }
 
 void Order::addPriceDiscount(double amount) {
@@ -260,7 +317,12 @@ void Order::addPriceDiscount(double amount) {
         getProductsTotal() - discountAmount_
     );
 
-    discountAmount_ += std::min(amount, remaining);
+    const double appliedAmount = std::min(amount, remaining);
+    discountAmount_ += appliedAmount;
+
+    if (appliedAmount > 0.0) {
+        markModified();
+    }
 }
 
 void Order::addCashback(double amount) {
@@ -271,6 +333,10 @@ void Order::addCashback(double amount) {
     }
 
     cashback_ += amount;
+
+    if (amount > 0.0) {
+        markModified();
+    }
 }
 
 void Order::addPromotion(const std::string& promotion) {
@@ -282,18 +348,22 @@ void Order::addPromotion(const std::string& promotion) {
 
     if (!hasPromotion(promotion)) {
         appliedPromotions_.push_back(promotion);
+        markModified();
     }
 }
 
-void Order::addGift(const Product& gift, const std::string& promotion) {
+void Order::addGift(
+    const lab2::Product& gift,
+    const std::string& promotion
+) {
     ensurePending();
-
-    if (hasPromotion(promotion)) {
-        return;
-    }
 
     if (promotion.empty()) {
         throw std::invalid_argument("Название акции не может быть пустым");
+    }
+
+    if (hasPromotion(promotion)) {
+        return;
     }
 
     if (gift.getUnitPrice() != 0.0) {
@@ -301,12 +371,24 @@ void Order::addGift(const Product& gift, const std::string& promotion) {
     }
 
     products_.push_back(gift);
-    addPromotion(promotion);
+
+    try {
+        appliedPromotions_.push_back(promotion);
+    } catch (...) {
+        products_.pop_back();
+        throw;
+    }
+
+    markModified();
 }
 
 void Order::setFreeDelivery(bool value) {
     ensurePending();
-    freeDelivery_ = value;
+
+    if (freeDelivery_ != value) {
+        freeDelivery_ = value;
+        markModified();
+    }
 }
 
 Order& operator+(Order& order, const DiscountStrategy& discount) {
@@ -315,13 +397,14 @@ Order& operator+(Order& order, const DiscountStrategy& discount) {
 }
 
 Order& operator<<(DeliveryStrategy& delivery, Order& order) {
-    try {
-        order.setDelivery(delivery.shared_from_this());
-    } catch (const std::bad_weak_ptr&) {
-        throw std::logic_error(
-            "Для оператора << стратегию доставки нужно создать через shared_ptr"
-        );
+    std::unique_ptr<DeliveryStrategy> cloned = delivery.clone();
+
+    if (!cloned) {
+        throw std::logic_error("Не удалось скопировать стратегию доставки");
     }
+
+    std::shared_ptr<DeliveryStrategy> owned(std::move(cloned));
+    order.setDelivery(std::move(owned));
 
     return order;
 }
@@ -343,7 +426,7 @@ std::ostream& operator<<(std::ostream& stream, const Order& order) {
 
     output << "Товары:\n";
 
-    for (const Product& product : order.getProducts()) {
+    for (const lab2::Product& product : order.getProducts()) {
         output << "  "
                << product.getName()
                << " x"
@@ -405,6 +488,4 @@ std::ostream& operator<<(std::ostream& stream, const Order& order) {
 
 bool operator==(const Order& left, const Order& right) noexcept {
     return left.getId() == right.getId();
-}
-
 }

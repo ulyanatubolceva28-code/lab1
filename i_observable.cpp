@@ -2,8 +2,6 @@
 
 #include <algorithm>
 
-namespace lab2 {
-
 IObservable::IObservable(const IObservable&) noexcept {
 }
 
@@ -39,6 +37,4 @@ void IObservable::notifyObservers(const OrderEvent& event) {
             observer->onOrderEvent(event);
         }
     }
-}
-
 }

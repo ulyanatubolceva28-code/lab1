@@ -3,12 +3,14 @@
 #include "i_observer.h"
 #include "i_order_service.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
-
-namespace lab2 {
 
 class OrderManager final : public IOrderService, public IObserver {
 public:
@@ -18,7 +20,7 @@ public:
     std::shared_ptr<Order> createOrder(
         const std::string& clientId,
         const std::string& region,
-        const std::vector<Product>& products,
+        const std::vector<lab2::Product>& products,
         std::shared_ptr<DeliveryStrategy> delivery
     ) override;
 
@@ -27,18 +29,29 @@ public:
         std::chrono::system_clock::time_point to
     ) const override;
 
+    double getTotalTurnover() const noexcept;
     std::size_t getUniqueClientsCount() const override;
     std::size_t getActiveOrderCount(const std::string& clientId) const;
+    std::size_t getStatusCount(OrderStatus status) const;
     std::size_t getOrderCount() const noexcept;
 
     void onOrderEvent(const OrderEvent& event) override;
 
 private:
-    static bool contributesToTurnover(OrderStatus status) noexcept;
+    struct TurnoverEntry {
+        std::chrono::system_clock::time_point occurredAt;
+        double amount;
+    };
+
+    static bool isActiveStatus(OrderStatus status) noexcept;
+
+    static std::atomic<int> nextOrderId_;
 
     std::size_t maxActiveOrders_;
-    int nextOrderId_;
     std::vector<std::shared_ptr<Order>> orders_;
+    std::unordered_map<std::string, std::size_t> activeOrderCounts_;
+    std::unordered_map<OrderStatus, std::size_t> statusCounts_;
+    std::unordered_set<std::string> clients_;
+    std::vector<TurnoverEntry> turnoverEntries_;
+    double totalTurnover_;
 };
-
-}

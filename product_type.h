@@ -6,8 +6,6 @@
 #include <string>
 #include <unordered_map>
 
-namespace lab2 {
-
 class ProductType {
 public:
     static std::shared_ptr<ProductType> getType(
@@ -48,5 +46,3 @@ private:
     static std::unordered_map<std::string, std::shared_ptr<ProductType>> pool_;
     static std::mutex poolMutex_;
 };
-
-}

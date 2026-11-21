@@ -18,18 +18,16 @@
 #include <memory>
 #include <vector>
 
-using namespace lab2;
-
 int main() {
     try {
         std::cout << "=== Сценарий 1. Легковес товаров ===\n";
 
-        Product smartphone("Смартфон", "Электроника", 0.25, 90000.0, 1);
-        Product sameSmartphone("Смартфон", "Электроника", 0.25, 90000.0, 1);
-        Product laptop("Ноутбук", "Электроника", 3.0, 120000.0, 1);
-        Product milk("Молоко", "Продукты", 1.0, 120.0, 1);
-        Product heavyBox("Тяжёлая посылка", "Товары", 25.0, 10000.0, 1);
-        Product book("Книга", "Книги", 0.5, 1500.0, 2);
+        lab2::Product smartphone("Смартфон", "Электроника", 0.25, 90000.0, 1);
+        lab2::Product sameSmartphone("Смартфон", "Электроника", 0.25, 90000.0, 1);
+        lab2::Product laptop("Ноутбук", "Электроника", 3.0, 120000.0, 1);
+        lab2::Product milk("Молоко", "Продукты", 1.0, 120.0, 1);
+        lab2::Product heavyBox("Тяжёлая посылка", "Товары", 25.0, 10000.0, 1);
+        lab2::Product book("Книга", "Книги", 0.5, 1500.0, 2);
 
         std::cout
             << "Объект типа смартфона общий: "
@@ -90,7 +88,8 @@ int main() {
             pickup
         );
 
-        *pickup << *pickupOrder;
+        PickupDelivery pickupForOperator;
+        pickupForOperator << *pickupOrder;
 
         CashbackDiscount cashbackDiscount;
         GiftDiscount giftDiscount;
@@ -144,7 +143,7 @@ int main() {
                 << '\n';
         }
 
-        std::cout << "\n=== Сценарий 5. Лимит, оборот и клиенты ===\n";
+        std::cout << "\n=== Сценарий 5. Лимит и статистика ===\n";
 
         std::vector<std::shared_ptr<Order>> activeOrders;
 
@@ -195,17 +194,22 @@ int main() {
         );
 
         std::cout << "Оборот за период: " << turnover << " руб.\n";
-
+        std::cout
+            << "Общий оборот: "
+            << manager->getTotalTurnover()
+            << " руб.\n";
         std::cout
             << "Уникальных клиентов: "
             << service.getUniqueClientsCount()
             << '\n';
-
+        std::cout
+            << "Заказов в статусе paid: "
+            << manager->getStatusCount(OrderStatus::Paid)
+            << '\n';
         std::cout
             << "Всего заказов: "
             << manager->getOrderCount()
             << '\n';
-
         std::cout
             << "Создан последний заказ: #"
             << orderAfterCancellation->getId()

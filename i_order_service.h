@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 
-namespace lab2 {
-
 class IOrderService {
 public:
     virtual ~IOrderService() = default;
@@ -17,7 +15,7 @@ public:
     virtual std::shared_ptr<Order> createOrder(
         const std::string& clientId,
         const std::string& region,
-        const std::vector<Product>& products,
+        const std::vector<lab2::Product>& products,
         std::shared_ptr<DeliveryStrategy> delivery
     ) = 0;
 
@@ -28,5 +26,3 @@ public:
 
     virtual std::size_t getUniqueClientsCount() const = 0;
 };
-
-}
