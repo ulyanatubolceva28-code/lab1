@@ -213,11 +213,8 @@ private:
 
 class DemoCommand final : public ShopCommand {
 public:
-    explicit DemoCommand(ShopFacade& facade) : facade_(facade) {}
+    DemoCommand() = default;
     void execute() override;
 
     int labNumber = 1;  // 1 или 2 — какая прежняя демонстрация запускается
-
-private:
-    ShopFacade& facade_;
 };

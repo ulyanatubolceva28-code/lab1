@@ -422,7 +422,7 @@ bool InfoCommandHandler::tryHandle(const std::vector<std::string>& tokens) {
             throwUsage("demo <lab1|lab2>");
         }
 
-        auto command = std::make_unique<DemoCommand>(facade_);
+        auto command = std::make_unique<DemoCommand>();
         command->labNumber = (subject == "lab1") ? 1 : 2;
 
         return executeCommand(std::move(command));
