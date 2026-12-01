@@ -1,222 +1,87 @@
-#include "cashback_discount.h"
-#include "courier_delivery.h"
-#include "delivery_proxy.h"
-#include "free_delivery_discount.h"
-#include "gift_discount.h"
-#include "logging_proxy.h"
-#include "order.h"
-#include "order_manager.h"
-#include "order_product.h"
-#include "percent_discount.h"
-#include "pickup_delivery.h"
-#include "post_delivery.h"
-#include "product_type.h"
+#include "input_chain.h"
+#include "shop_commands.h"
+#include "shop_facade.h"
 
-#include <chrono>
+#include <cctype>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <vector>
 
+namespace {
+
+std::string lowerCopy(const std::string& value) {
+    std::string result = value;
+
+    for (char& ch : result) {
+        ch = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(ch))
+        );
+    }
+
+    return result;
+}
+
+}
+
 int main() {
-    try {
-        std::cout << "=== Сценарий 1. Легковес товаров ===\n";
+    // Фасад собирает систему: склады №1, сервис заказов №2 (менеджер +
+    // логирующий прокси), доставки №2 под кеширующим прокси.
+    ShopFacade facade;
 
-        lab2::Product smartphone("Смартфон", "Электроника", 0.25, 90000.0, 1);
-        lab2::Product sameSmartphone("Смартфон", "Электроника", 0.25, 90000.0, 1);
-        lab2::Product laptop("Ноутбук", "Электроника", 3.0, 120000.0, 1);
-        lab2::Product milk("Молоко", "Продукты", 1.0, 120.0, 1);
-        lab2::Product heavyBox("Тяжёлая посылка", "Товары", 25.0, 10000.0, 1);
-        lab2::Product book("Книга", "Книги", 0.5, 1500.0, 2);
+    // Цепочка обязанностей: товары → заказы → информация → неизвестные.
+    const auto productHandler = std::make_shared<ProductCommandHandler>(facade);
+    const auto orderHandler = std::make_shared<OrderCommandHandler>(facade);
+    const auto infoHandler = std::make_shared<InfoCommandHandler>(facade);
+    const auto unknownHandler = std::make_shared<UnknownCommandHandler>();
 
-        std::cout
-            << "Объект типа смартфона общий: "
-            << (smartphone.getType() == sameSmartphone.getType() ? "да" : "нет")
-            << '\n';
+    productHandler->setNext(orderHandler);
+    orderHandler->setNext(infoHandler);
+    infoHandler->setNext(unknownHandler);
 
-        std::cout
-            << "Типов товаров в пуле: "
-            << ProductType::poolSize()
-            << "\n\n";
+    std::cout
+        << "=== Интернет-магазин и склад: лабораторная работа №3 ===\n"
+        << "Интеграция склада №1 и заказов/акций/доставки №2 через\n"
+        << "паттерны Facade, Mediator, Command, Chain of Responsibility.\n\n"
+        << facade.helpText() << '\n'
+        << "Введите команду (или exit для выхода).\n";
 
-        auto manager = std::make_shared<OrderManager>();
-        LoggingProxy service(manager);
+    std::string line;
 
-        auto courier = std::make_shared<DeliveryProxy>(
-            std::make_shared<CourierDelivery>()
-        );
+    while (true) {
+        std::cout << "\n> " << std::flush;
 
-        auto pickup = std::make_shared<DeliveryProxy>(
-            std::make_shared<PickupDelivery>()
-        );
+        if (!std::getline(std::cin, line)) {
+            std::cout << '\n';
+            break;
+        }
 
-        auto post = std::make_shared<DeliveryProxy>(
-            std::make_shared<PostDelivery>()
-        );
+        // Пропускаем пустые строки и строки-комментарии.
+        std::size_t firstChar = line.find_first_not_of(" \t\r\n");
 
-        std::cout << "=== Сценарий 2. Курьер и скидка 10% ===\n";
-
-        auto courierOrder = service.createOrder(
-            "client-1",
-            "Москва",
-            {smartphone, laptop},
-            courier
-        );
-
-        PercentDiscount percentDiscount;
-        *courierOrder + percentDiscount;
-
-        courierOrder->setStatus(OrderStatus::Paid);
-        courierOrder->setStatus(OrderStatus::Shipped);
-        courierOrder->setStatus(OrderStatus::Delivered);
-
-        std::cout << *courierOrder;
-
-        Order copiedOrder(*courierOrder);
-
-        std::cout
-            << "Копия равна исходному заказу: "
-            << (copiedOrder == *courierOrder ? "да" : "нет")
-            << "\n\n";
-
-        std::cout << "=== Сценарий 3. Самовывоз и акции ===\n";
-
-        auto pickupOrder = service.createOrder(
-            "client-2",
-            "Казань",
-            {heavyBox},
-            pickup
-        );
-
-        PickupDelivery pickupForOperator;
-        pickupForOperator << *pickupOrder;
-
-        CashbackDiscount cashbackDiscount;
-        GiftDiscount giftDiscount;
-
-        *pickupOrder + cashbackDiscount;
-        *pickupOrder + giftDiscount;
-        pickupOrder->setStatus(OrderStatus::Paid);
-
-        std::cout << *pickupOrder << '\n';
-
-        std::cout << "=== Сценарий 4. Почта и бесплатная доставка ===\n";
-
-        auto postOrder = service.createOrder(
-            "client-3",
-            "Владивосток",
-            {book},
-            post
-        );
-
-        FreeDeliveryDiscount freeDeliveryDiscount;
-        *postOrder + freeDeliveryDiscount;
-        postOrder->setStatus(OrderStatus::Paid);
-
-        std::cout << *postOrder << '\n';
-
-        try {
-            service.createOrder(
-                "client-heavy",
-                "Москва",
-                {heavyBox},
-                courier
-            );
-        } catch (const std::exception& exception) {
-            std::cout
-                << "Ожидаемый отказ по весу: "
-                << exception.what()
-                << '\n';
+        if (firstChar == std::string::npos || line[firstChar] == '#') {
+            continue;
         }
 
         try {
-            service.createOrder(
-                "client-region",
-                "Марс",
-                {milk},
-                post
-            );
+            const std::vector<std::string> tokens = tokenizeInput(line);
+
+            if (!tokens.empty()) {
+                const std::string keyword = lowerCopy(tokens[0]);
+
+                if (keyword == "exit" || keyword == "quit" || keyword == "q") {
+                    std::cout << "Работа завершена.\n";
+                    break;
+                }
+            }
+
+            productHandler->handle(tokens);
         } catch (const std::exception& exception) {
-            std::cout
-                << "Ожидаемый отказ по региону: "
-                << exception.what()
-                << '\n';
+            // Понятная ошибка без частично выполненной операции:
+            // координатор не оставляет частичных изменений.
+            std::cout << "Ошибка: " << exception.what() << '\n';
         }
-
-        std::cout << "\n=== Сценарий 5. Лимит и статистика ===\n";
-
-        std::vector<std::shared_ptr<Order>> activeOrders;
-
-        for (int i = 0; i < 5; ++i) {
-            activeOrders.push_back(
-                service.createOrder(
-                    "limit-client",
-                    "Москва",
-                    {milk},
-                    courier
-                )
-            );
-        }
-
-        try {
-            service.createOrder(
-                "limit-client",
-                "Москва",
-                {milk},
-                courier
-            );
-        } catch (const std::exception& exception) {
-            std::cout
-                << "Ожидаемый отказ по лимиту: "
-                << exception.what()
-                << '\n';
-        }
-
-        activeOrders.front()->setStatus(OrderStatus::Cancelled);
-
-        auto orderAfterCancellation = service.createOrder(
-            "limit-client",
-            "Москва",
-            {milk},
-            courier
-        );
-
-        std::cout
-            << "Активных заказов limit-client: "
-            << manager->getActiveOrderCount("limit-client")
-            << '\n';
-
-        const auto now = std::chrono::system_clock::now();
-
-        const double turnover = service.getTurnover(
-            now - std::chrono::hours(1),
-            now + std::chrono::hours(1)
-        );
-
-        std::cout << "Оборот за период: " << turnover << " руб.\n";
-        std::cout
-            << "Общий оборот: "
-            << manager->getTotalTurnover()
-            << " руб.\n";
-        std::cout
-            << "Уникальных клиентов: "
-            << service.getUniqueClientsCount()
-            << '\n';
-        std::cout
-            << "Заказов в статусе paid: "
-            << manager->getStatusCount(OrderStatus::Paid)
-            << '\n';
-        std::cout
-            << "Всего заказов: "
-            << manager->getOrderCount()
-            << '\n';
-        std::cout
-            << "Создан последний заказ: #"
-            << orderAfterCancellation->getId()
-            << '\n';
-    } catch (const std::exception& exception) {
-        std::cerr << "Ошибка: " << exception.what() << '\n';
-        return 1;
     }
 
     return 0;

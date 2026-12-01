@@ -5,6 +5,8 @@
 Electronics::Electronics(int id, std::string name, Price p, Quantity q, Weight w, int warranty)
     : Product(id, std::move(name), p, q, w), warrantyMonths_(warranty) {}
 
+std::string Electronics::getCategory() const { return "Электроника"; }
+
 void Electronics::print() const {
     std::cout << "[Electronics] ID: " << id_ << " | " << name_ 
               << " | Цена: " << price_.getValue() << " | Кол-во: " << quantity_.getValue()
@@ -39,6 +41,8 @@ void Laptop::print() const {
 Clothing::Clothing(int id, std::string name, Price p, Quantity q, Weight w, std::string material)
     : Product(id, std::move(name), p, q, w), material_(std::move(material)) {}
 
+std::string Clothing::getCategory() const { return "Одежда"; }
+
 void Clothing::print() const {
     std::cout << "[Clothing] ID: " << id_ << " | " << name_ 
               << " | Цена: " << price_.getValue() << " | Кол-во: " << quantity_.getValue()
@@ -72,6 +76,8 @@ void Jacket::print() const {
 // Food
 Food::Food(int id, std::string name, Price p, Quantity q, Weight w, int expDays)
     : Product(id, std::move(name), p, q, w), expirationDays_(expDays) {}
+
+std::string Food::getCategory() const { return "Продукты"; }
 
 void Food::print() const {
     std::cout << "[Food] ID: " << id_ << " | " << name_ 

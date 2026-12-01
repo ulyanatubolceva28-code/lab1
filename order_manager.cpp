@@ -130,6 +130,24 @@ std::size_t OrderManager::getOrderCount() const noexcept {
     return orders_.size();
 }
 
+std::size_t OrderManager::getMaxActiveOrders() const noexcept {
+    return maxActiveOrders_;
+}
+
+std::shared_ptr<Order> OrderManager::findOrder(int orderId) const {
+    for (const std::shared_ptr<Order>& order : orders_) {
+        if (order->getId() == orderId) {
+            return order;
+        }
+    }
+
+    return nullptr;
+}
+
+const std::vector<std::shared_ptr<Order>>& OrderManager::getOrders() const noexcept {
+    return orders_;
+}
+
 void OrderManager::onOrderEvent(const OrderEvent& event) {
     const auto oldStatusIt = statusCounts_.find(event.oldStatus);
 

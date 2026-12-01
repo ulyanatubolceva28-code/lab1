@@ -50,6 +50,10 @@ public:
     bool removeById(int id);
     Product* findById(int id) const;
 
+    // Изменение складского остатка на целую дельту (может быть отрицательной).
+    // Инварианты: позиция существует, итоговый остаток не становится отрицательным.
+    void adjustQuantity(int id, int delta);
+
     size_t size() const;
     size_t capacity() const;
     bool isFull() const;

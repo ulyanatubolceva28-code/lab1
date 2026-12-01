@@ -21,6 +21,11 @@ double Product::getPrice() const { return price_.getValue(); }
 int Product::getQuantity() const { return quantity_.getValue(); }
 double Product::getWeight() const { return weight_.getValue(); }
 
+std::string Product::getCategory() const { return "Товары"; }
+
+void Product::setPrice(double newPrice) { price_.setValue(newPrice); }
+void Product::setQuantity(int newQuantity) { quantity_.setValue(newQuantity); }
+
 void Product::setOwner(Warehouse* owner) { owner_ = owner; }
 Warehouse* Product::getOwner() const { return owner_; }
 

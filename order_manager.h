@@ -34,6 +34,11 @@ public:
     std::size_t getActiveOrderCount(const std::string& clientId) const;
     std::size_t getStatusCount(OrderStatus status) const;
     std::size_t getOrderCount() const noexcept;
+    std::size_t getMaxActiveOrders() const noexcept;
+
+    // Доступ координатора (посреднику) к созданным заказам.
+    std::shared_ptr<Order> findOrder(int orderId) const;
+    const std::vector<std::shared_ptr<Order>>& getOrders() const noexcept;
 
     void onOrderEvent(const OrderEvent& event) override;
 

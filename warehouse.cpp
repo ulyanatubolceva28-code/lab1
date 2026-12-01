@@ -99,6 +99,30 @@ Product* Warehouse::findById(int id) const {
     return nullptr;
 }
 
+void Warehouse::adjustQuantity(int id, int delta) {
+    Product* item = findById(id);
+
+    if (!item) {
+        throw std::runtime_error(
+            "Позиция с ID " + std::to_string(id) +
+            " не найдена на складе '" + name_ + "'"
+        );
+    }
+
+    const int newQuantity = item->getQuantity() + delta;
+
+    if (newQuantity < 0) {
+        throw std::runtime_error(
+            "Недостаточно остатка позиции '" + item->getName() +
+            "' (ID " + std::to_string(id) + ") на складе '" + name_ +
+            "': доступно " + std::to_string(item->getQuantity()) +
+            ", требуется " + std::to_string(-delta)
+        );
+    }
+
+    item->setQuantity(newQuantity);
+}
+
 void Warehouse::transferProduct(int id, Warehouse& target) {
     if (this == &target) {
         throw std::invalid_argument("Нельзя перенести товар на тот же самый склад");

@@ -7,6 +7,7 @@ protected:
     int warrantyMonths_;
 public:
     Electronics(int id, std::string name, Price p, Quantity q, Weight w, int warranty);
+    std::string getCategory() const override;
     void print() const override;
 };
 
@@ -34,6 +35,7 @@ protected:
     std::string material_;
 public:
     Clothing(int id, std::string name, Price p, Quantity q, Weight w, std::string material);
+    std::string getCategory() const override;
     void print() const override;
 };
 
@@ -61,6 +63,7 @@ protected:
     int expirationDays_;
 public:
     Food(int id, std::string name, Price p, Quantity q, Weight w, int expDays);
+    std::string getCategory() const override;
     void print() const override;
 };
 

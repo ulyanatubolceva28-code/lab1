@@ -1,0 +1,665 @@
+#include "shop_mediator.h"
+
+#include "cashback_discount.h"
+#include "catalog_adapter.h"
+#include "courier_delivery.h"
+#include "delivery_proxy.h"
+#include "free_delivery_discount.h"
+#include "gift_discount.h"
+#include "i_order_service.h"
+#include "logging_proxy.h"
+#include "order.h"
+#include "order_manager.h"
+#include "order_product.h"
+#include "order_status.h"
+#include "percent_discount.h"
+#include "pickup_delivery.h"
+#include "post_delivery.h"
+#include "product_type.h"
+#include "region_validator.h"
+
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+ShopMediator::ShopMediator(
+    std::string mainWarehouseName,
+    std::string branchWarehouseName,
+    std::size_t maxActiveOrders
+)
+    : mainWarehouse_(std::move(mainWarehouseName), 10),
+      branchWarehouse_(std::move(branchWarehouseName), 5),
+      manager_(std::make_shared<OrderManager>(maxActiveOrders)) {
+    service_ = std::make_shared<LoggingProxy>(manager_);
+
+    // Существующие стратегии доставки №2, обёрнутые в кеширующий прокси №2.
+    deliveries_["courier"] = std::make_shared<DeliveryProxy>(
+        std::make_shared<CourierDelivery>()
+    );
+    deliveries_["pickup"] = std::make_shared<DeliveryProxy>(
+        std::make_shared<PickupDelivery>()
+    );
+    deliveries_["post"] = std::make_shared<DeliveryProxy>(
+        std::make_shared<PostDelivery>()
+    );
+}
+
+// --- Вспомогательные операции ---
+
+std::string ShopMediator::mainWarehouseName() const {
+    return mainWarehouse_.getName();
+}
+
+Warehouse& ShopMediator::warehouseByName(const std::string& name) {
+    if (name == mainWarehouse_.getName()) {
+        return mainWarehouse_;
+    }
+
+    if (name == branchWarehouse_.getName()) {
+        return branchWarehouse_;
+    }
+
+    throw std::invalid_argument(
+        "Неизвестный склад '" + name +
+        "'. Доступные склады: " + mainWarehouse_.getName() +
+        ", " + branchWarehouse_.getName()
+    );
+}
+
+Warehouse* ShopMediator::findProductWarehouse(int productId) {
+    if (mainWarehouse_.findById(productId)) {
+        return &mainWarehouse_;
+    }
+
+    if (branchWarehouse_.findById(productId)) {
+        return &branchWarehouse_;
+    }
+
+    return nullptr;
+}
+
+Product& ShopMediator::requireProduct(int productId) {
+    Warehouse* source = findProductWarehouse(productId);
+
+    if (!source) {
+        throw std::out_of_range(
+            "Позиция с ID " + std::to_string(productId) +
+            " не найдена ни на одном складе"
+        );
+    }
+
+    return *source->findById(productId);
+}
+
+std::shared_ptr<Order> ShopMediator::requireOrder(int orderId) const {
+    std::shared_ptr<Order> order = manager_->findOrder(orderId);
+
+    if (!order) {
+        throw std::out_of_range(
+            "Заказ с ID " + std::to_string(orderId) + " не найден"
+        );
+    }
+
+    return order;
+}
+
+std::shared_ptr<DeliveryStrategy> ShopMediator::requireDelivery(
+    const std::string& name
+) const {
+    const auto it = deliveries_.find(name);
+
+    if (it == deliveries_.end()) {
+        throw std::invalid_argument(
+            "Неизвестный способ доставки '" + name +
+            "'. Доступны: courier, pickup, post"
+        );
+    }
+
+    return it->second;
+}
+
+double ShopMediator::totalCostSafe(const Order& order) const {
+    try {
+        return order.getTotalCost();
+    } catch (const std::exception&) {
+        return 0.0;
+    }
+}
+
+// --- Товары (склад №1) ---
+
+int ShopMediator::addProduct(
+    const std::string& typeName,
+    const std::string& name,
+    double price,
+    int quantity
+) {
+    if (name.empty()) {
+        throw std::invalid_argument("Название товара не может быть пустым");
+    }
+
+    if (quantity <= 0) {
+        throw std::invalid_argument(
+            "Начальный остаток должен быть положительным числом"
+        );
+    }
+
+    std::string category;
+    double unitWeight = 0.0;
+
+    std::unique_ptr<Product> product = createCatalogProduct(
+        typeName,
+        name,
+        price,
+        quantity,
+        category,
+        unitWeight
+    );
+
+    if (!product) {
+        throw std::invalid_argument(
+            "Неизвестный тип товара '" + typeName +
+            "'. Доступные типы: Smartphone, Laptop, TShirt, Jacket, Milk, Bread"
+        );
+    }
+
+    const int id = product->getId();
+
+    mainWarehouse_.addProduct(std::move(product));
+
+    std::cout
+        << "Позиция #" << id << " '" << name << "' создана фабрикой №1 ("
+        << category << ", масса единицы " << unitWeight << " кг) и добавлена на склад '"
+        << mainWarehouseName() << "'\n";
+
+    return id;
+}
+
+void ShopMediator::changePrice(int productId, double newPrice) {
+    Product& item = requireProduct(productId);
+
+    item.setPrice(newPrice);
+
+    std::cout
+        << "Каталоговая цена позиции #" << productId << " '" << item.getName()
+        << "' изменена на " << std::fixed << std::setprecision(2) << newPrice
+        << " руб. Заказы сохраняют зафиксированную цену строки (снимок).\n";
+}
+
+void ShopMediator::changeQuantity(int productId, int delta) {
+    Product& item = requireProduct(productId);
+
+    const int oldQuantity = item.getQuantity();
+    const int newQuantity = oldQuantity + delta;
+
+    if (newQuantity < 0) {
+        throw std::runtime_error(
+            "Недостаточно остатка позиции '" + item.getName() +
+            "' (ID " + std::to_string(productId) + "): доступно " +
+            std::to_string(oldQuantity) + ", дельта " + std::to_string(delta)
+        );
+    }
+
+    item.setQuantity(newQuantity);
+
+    std::cout
+        << "Остаток позиции #" << productId << " '" << item.getName()
+        << "' изменён: " << oldQuantity << " -> " << newQuantity << "\n";
+}
+
+void ShopMediator::removeProduct(int productId) {
+    const auto ordersIt = activeOrderIdsByProduct_.find(productId);
+
+    if (ordersIt != activeOrderIdsByProduct_.end() && !ordersIt->second.empty()) {
+        std::string orderIds;
+
+        for (const int orderId : ordersIt->second) {
+            if (!orderIds.empty()) {
+                orderIds += ", ";
+            }
+
+            orderIds += "#" + std::to_string(orderId);
+        }
+
+        throw std::runtime_error(
+            "Нельзя удалить позицию #" + std::to_string(productId) +
+            ": она числится в активных заказах " + orderIds
+        );
+    }
+
+    Warehouse* source = findProductWarehouse(productId);
+
+    if (!source) {
+        throw std::out_of_range(
+            "Позиция с ID " + std::to_string(productId) +
+            " не найдена ни на одном складе"
+        );
+    }
+
+    const std::string itemName = source->findById(productId)->getName();
+    source->removeById(productId);
+
+    std::cout
+        << "Позиция #" << productId << " '" << itemName
+        << "' удалена со склада '" << source->getName() << "'\n";
+}
+
+void ShopMediator::transferProduct(
+    int productId,
+    const std::string& fromWarehouse,
+    const std::string& toWarehouse
+) {
+    // Контракт переноса из работы №1: extractById → addProduct,
+    // ID и остаток сохраняются, снимки заказов не разрушаются.
+    Warehouse& from = warehouseByName(fromWarehouse);
+    Warehouse& to = warehouseByName(toWarehouse);
+
+    from.transferProduct(productId, to);
+
+    std::cout
+        << "Позиция #" << productId << " перенесена со склада '"
+        << from.getName() << "' на склад '" << to.getName()
+        << "' (ID и остаток сохранены)\n";
+}
+
+void ShopMediator::printCatalog() const {
+    mainWarehouse_.printAll();
+    branchWarehouse_.printAll();
+}
+
+// --- Заказы (координация склада №1 и сервиса №2) ---
+
+std::shared_ptr<Order> ShopMediator::createOrder(
+    const std::string& clientId,
+    const std::string& region,
+    const std::vector<std::pair<int, int>>& lines,
+    const std::string& deliveryName
+) {
+    if (clientId.empty()) {
+        throw std::invalid_argument("Имя клиента не может быть пустым");
+    }
+
+    if (region.empty()) {
+        throw std::invalid_argument("Регион не может быть пустым");
+    }
+
+    if (lines.empty()) {
+        throw std::invalid_argument("В заказе должна быть хотя бы одна строка");
+    }
+
+    std::shared_ptr<DeliveryStrategy> delivery = requireDelivery(deliveryName);
+
+    // 1. Проверяем все строки ДО любых изменений (атомарность):
+    //    недостаток любой позиции отклоняет заказ целиком.
+    std::vector<DraftLine> drafts;
+    drafts.reserve(lines.size());
+
+    for (const std::pair<int, int>& line : lines) {
+        const int productId = line.first;
+        const int quantity = line.second;
+
+        if (quantity <= 0) {
+            throw std::invalid_argument(
+                "Количество в строке заказа должно быть больше нуля (позиция #" +
+                std::to_string(productId) + ", заказано " +
+                std::to_string(quantity) + ")"
+            );
+        }
+
+        Warehouse* source = findProductWarehouse(productId);
+
+        if (!source) {
+            throw std::out_of_range(
+                "Позиция с ID " + std::to_string(productId) +
+                " не найдена ни на одном складе"
+            );
+        }
+
+        Product* item = source->findById(productId);
+
+        if (item->getQuantity() < quantity) {
+            throw std::runtime_error(
+                "Недостаточно остатка позиции '" + item->getName() +
+                "' (ID " + std::to_string(productId) + "): доступно " +
+                std::to_string(item->getQuantity()) + ", заказано " +
+                std::to_string(quantity)
+            );
+        }
+
+        drafts.push_back({item, source, quantity});
+    }
+
+    // 2. Резервируем количество: списываем со складов (схема
+    //    «списать при создании — компенсировать при отмене»).
+    for (const DraftLine& draft : drafts) {
+        draft.source->adjustQuantity(draft.item->getId(), -draft.quantity);
+    }
+
+    // 3. Снимки строк заказа (цена и масса фиксируются на момент создания).
+    std::vector<lab2::Product> snapshots;
+    snapshots.reserve(drafts.size());
+
+    for (const DraftLine& draft : drafts) {
+        snapshots.emplace_back(
+            draft.item->getName(),
+            draft.item->getCategory(),
+            draft.item->getWeight(),
+            draft.item->getPrice(),
+            draft.quantity
+        );
+    }
+
+    // 4. Регистрируем заказ в сервисе №2 (через логирующий прокси).
+    std::shared_ptr<Order> order;
+
+    try {
+        order = service_->createOrder(clientId, region, snapshots, delivery);
+    } catch (...) {
+        // Компенсация: заказ не создан — возвращаем списанные остатки.
+        for (const DraftLine& draft : drafts) {
+            draft.source->adjustQuantity(draft.item->getId(), draft.quantity);
+        }
+
+        throw;
+    }
+
+    // 5. Фиксируем связи «заказ — позиции каталога».
+    registerReservations(order->getId(), drafts);
+
+    return order;
+}
+
+void ShopMediator::registerReservations(
+    int orderId,
+    const std::vector<DraftLine>& drafts
+) {
+    std::vector<Reservation>& reservations = reservationsByOrder_[orderId];
+    reservations.reserve(drafts.size());
+
+    for (const DraftLine& draft : drafts) {
+        reservations.push_back({draft.item->getId(), draft.quantity});
+        activeOrderIdsByProduct_[draft.item->getId()].insert(orderId);
+    }
+}
+
+void ShopMediator::releaseReservations(int orderId) {
+    const auto reservationsIt = reservationsByOrder_.find(orderId);
+
+    if (reservationsIt == reservationsByOrder_.end()) {
+        return;
+    }
+
+    for (const Reservation& reservation : reservationsIt->second) {
+        const auto ordersIt = activeOrderIdsByProduct_.find(reservation.productId);
+
+        if (ordersIt != activeOrderIdsByProduct_.end()) {
+            ordersIt->second.erase(orderId);
+
+            if (ordersIt->second.empty()) {
+                activeOrderIdsByProduct_.erase(ordersIt);
+            }
+        }
+    }
+
+    reservationsByOrder_.erase(reservationsIt);
+}
+
+std::string ShopMediator::applyPromotion(
+    int orderId,
+    const std::string& promoName
+) {
+    std::shared_ptr<Order> order = requireOrder(orderId);
+
+    // Существующие стратегии акций №2, применяемые через прежний
+    // оператор + к заказу. Изменение разрешено только в pending
+    // (Order::ensurePending даёт понятную ошибку иначе).
+    if (promoName == "percent") {
+        PercentDiscount discount;
+        *order + discount;
+    } else if (promoName == "cashback") {
+        CashbackDiscount discount;
+        *order + discount;
+    } else if (promoName == "gift") {
+        GiftDiscount discount;
+        *order + discount;
+    } else if (promoName == "freedelivery") {
+        FreeDeliveryDiscount discount;
+        *order + discount;
+    } else {
+        throw std::invalid_argument(
+            "Неизвестная акция '" + promoName +
+            "'. Доступны: percent, cashback, gift, freedelivery"
+        );
+    }
+
+    std::ostringstream message;
+    message << "Акция '" << promoName << "' учтена в заказе #" << orderId
+            << ". Итого к оплате: " << std::fixed << std::setprecision(2)
+            << totalCostSafe(*order) << " руб.";
+
+    return message.str();
+}
+
+std::string ShopMediator::confirmPayment(int orderId) {
+    std::shared_ptr<Order> order = requireOrder(orderId);
+
+    if (order->getStatus() == OrderStatus::Paid) {
+        // Идемпотентность: повторная оплата не удваивает оборот.
+        return "Заказ #" + std::to_string(orderId) +
+               " уже оплачен — повторная оплата пропущена, оборот не изменился";
+    }
+
+    if (order->getStatus() != OrderStatus::Pending) {
+        throw std::logic_error(
+            "Оплатить можно только заказ в статусе pending (текущий: " +
+            toString(order->getStatus()) + ")"
+        );
+    }
+
+    order->setStatus(OrderStatus::Paid);
+
+    std::ostringstream message;
+    message << "Заказ #" << orderId << " оплачен. В оборот учтено "
+            << std::fixed << std::setprecision(2)
+            << totalCostSafe(*order) << " руб.";
+
+    return message.str();
+}
+
+std::string ShopMediator::shipOrder(int orderId) {
+    std::shared_ptr<Order> order = requireOrder(orderId);
+
+    if (order->getStatus() == OrderStatus::Shipped) {
+        return "Заказ #" + std::to_string(orderId) + " уже отправлен";
+    }
+
+    if (order->getStatus() != OrderStatus::Paid) {
+        throw std::logic_error(
+            "Отправить можно только оплаченный заказ (текущий: " +
+            toString(order->getStatus()) + ")"
+        );
+    }
+
+    // Проверка доступности доставки через прежний прокси №2 ДО изменения
+    // статуса: отказ не переводит заказ в shipped и не теряет резерв.
+    const std::shared_ptr<DeliveryStrategy>& delivery = order->getDelivery();
+
+    if (!delivery || !delivery->isAvailable(*order)) {
+        throw std::runtime_error(
+            "Доставка '" + (delivery ? delivery->getName() : "не выбрана") +
+            "' недоступна для заказа #" + std::to_string(orderId) +
+            " — отправка отклонена, заказ остаётся оплаченным"
+        );
+    }
+
+    order->setStatus(OrderStatus::Shipped);
+
+    return "Заказ #" + std::to_string(orderId) + " отправлен (" +
+           delivery->getName() + ", срок " + delivery->getEstimatedTime() + ")";
+}
+
+std::string ShopMediator::confirmDelivery(int orderId) {
+    std::shared_ptr<Order> order = requireOrder(orderId);
+
+    if (order->getStatus() == OrderStatus::Delivered) {
+        return "Заказ #" + std::to_string(orderId) + " уже доставлен";
+    }
+
+    if (order->getStatus() != OrderStatus::Shipped) {
+        throw std::logic_error(
+            "Подтвердить доставку можно только для отправленного заказа (текущий: " +
+            toString(order->getStatus()) + ")"
+        );
+    }
+
+    order->setStatus(OrderStatus::Delivered);
+    releaseReservations(orderId);
+
+    return "Заказ #" + std::to_string(orderId) + " доставлен получателю";
+}
+
+std::string ShopMediator::cancelOrder(int orderId) {
+    std::shared_ptr<Order> order = requireOrder(orderId);
+
+    if (order->getStatus() == OrderStatus::Cancelled) {
+        // Гвард: остатки восстанавливаются ровно один раз.
+        return "Заказ #" + std::to_string(orderId) +
+               " уже отменён — повторная компенсация остатков не выполняется";
+    }
+
+    if (
+        order->getStatus() == OrderStatus::Shipped ||
+        order->getStatus() == OrderStatus::Delivered
+    ) {
+        throw std::logic_error(
+            "Отменить можно только заказ до отправки (текущий: " +
+            toString(order->getStatus()) + ")"
+        );
+    }
+
+    const bool wasPaid = order->getStatus() == OrderStatus::Paid;
+
+    // Менеджер №2 обработает отмену: уберёт заказ из активных, а при
+    // оплаченной отмене вычтет сумму из оборота (модель возврата).
+    order->setStatus(OrderStatus::Cancelled);
+
+    // Восстанавливаем доступные остатки ровно один раз.
+    const auto reservationsIt = reservationsByOrder_.find(orderId);
+
+    if (reservationsIt != reservationsByOrder_.end()) {
+        for (const Reservation& reservation : reservationsIt->second) {
+            Warehouse* source = findProductWarehouse(reservation.productId);
+
+            if (source) {
+                source->adjustQuantity(
+                    reservation.productId,
+                    reservation.quantity
+                );
+            }
+        }
+    }
+
+    releaseReservations(orderId);
+
+    std::string message =
+        "Заказ #" + std::to_string(orderId) + " отменён до отправки, остатки восстановлены";
+
+    if (wasPaid) {
+        message += "; оплаченная сумма возвращена (оборот скорректирован)";
+    }
+
+    return message;
+}
+
+// --- Отчёты ---
+
+void ShopMediator::printOrders() const {
+    const std::vector<std::shared_ptr<Order>>& orders = manager_->getOrders();
+
+    if (orders.empty()) {
+        std::cout << "Заказов пока нет\n";
+        return;
+    }
+
+    std::cout << "=== Заказы (" << orders.size() << ") ===\n";
+
+    for (const std::shared_ptr<Order>& order : orders) {
+        std::cout
+            << "  Заказ #" << order->getId()
+            << " | клиент: " << order->getClientId()
+            << " | регион: " << order->getRegion()
+            << " | статус: " << toString(order->getStatus())
+            << " | строк: " << order->getProducts().size()
+            << " | сумма: " << std::fixed << std::setprecision(2)
+            << totalCostSafe(*order) << " руб.\n";
+    }
+}
+
+void ShopMediator::printOrder(int orderId) const {
+    std::shared_ptr<Order> order = requireOrder(orderId);
+    std::cout << *order;
+}
+
+void ShopMediator::printStatistics() const {
+    std::cout << "=== Статистика ===\n";
+
+    std::cout
+        << "Склады:\n"
+        << "  '" << mainWarehouse_.getName() << "': позиций "
+        << mainWarehouse_.size() << "/" << mainWarehouse_.capacity() << "\n"
+        << "  '" << branchWarehouse_.getName() << "': позиций "
+        << branchWarehouse_.size() << "/" << branchWarehouse_.capacity() << "\n";
+
+    std::cout
+        << "Заказы: всего " << manager_->getOrderCount() << "\n"
+        << "  pending: " << manager_->getStatusCount(OrderStatus::Pending)
+        << ", paid: " << manager_->getStatusCount(OrderStatus::Paid)
+        << ", shipped: " << manager_->getStatusCount(OrderStatus::Shipped)
+        << ", delivered: " << manager_->getStatusCount(OrderStatus::Delivered)
+        << ", cancelled: " << manager_->getStatusCount(OrderStatus::Cancelled)
+        << "\n";
+
+    std::cout
+        << "Оборот (оплаченные минус возвраты): "
+        << std::fixed << std::setprecision(2)
+        << manager_->getTotalTurnover() << " руб.\n"
+        << "Уникальных клиентов: "
+        << manager_->getUniqueClientsCount() << "\n";
+
+    std::cout
+        << "Типов товаров в пуле легковеса №2: "
+        << ProductType::poolSize() << "\n";
+}
+
+void ShopMediator::printSettings() const {
+    std::cout << "=== Настройки системы ===\n";
+
+    std::cout
+        << "Склады: '" << mainWarehouse_.getName()
+        << "' (вместимость " << mainWarehouse_.capacity()
+        << "), '" << branchWarehouse_.getName()
+        << "' (вместимость " << branchWarehouse_.capacity() << ")\n";
+
+    std::cout
+        << "Лимит активных заказов на клиента: "
+        << manager_->getMaxActiveOrders() << "\n";
+
+    std::cout << "Способы доставки: courier, pickup, post\n";
+
+    std::cout << "Поддерживаемые регионы: ";
+
+    const std::vector<std::string> regions =
+        RegionValidator::getSupportedRegions();
+
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+        if (i > 0) {
+            std::cout << ", ";
+        }
+
+        std::cout << regions[i];
+    }
+
+    std::cout << "\n";
+}

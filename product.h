@@ -23,6 +23,9 @@ public:
     virtual std::unique_ptr<Product> clone() const = 0;
     virtual void print() const = 0;
 
+    // Категория товара (общий контракт для интеграции с заказами работы №2).
+    virtual std::string getCategory() const;
+
     int getId() const;
     std::string getName() const;
     double getPrice() const;
@@ -31,6 +34,10 @@ public:
 
     void setOwner(Warehouse* owner);
     Warehouse* getOwner() const;
+
+    // Изменение каталоговых атрибутов (валидация внутри обёрток-атрибутов).
+    void setPrice(double newPrice);
+    void setQuantity(int newQuantity);
 
     void transferTo(Warehouse& target);
 };
